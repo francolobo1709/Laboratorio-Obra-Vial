@@ -1,0 +1,70 @@
+🔧 SOLUCIONES PARA CONECTAR A TELEGRAM
+==========================================
+
+El problema: Tu ISP o red está bloqueando Telegram.
+
+═══════════════════════════════════════════════════════
+
+OPCIÓN 1: USAR PSIPHON (Recomendado - Gratis)
+──────────────────────────────────────────────
+
+1. Descarga Psiphon: https://psiphon.ca/es/download.html
+
+2. Ejecuta Psiphon (se abrirá un navegador)
+
+3. Psiphon muestra en pantalla algo como:
+   "HTTP Proxy: 127.0.0.1:XXXXX"
+   "SOCKS Proxy: 127.0.0.1:YYYYY"
+
+4. Agrega al archivo .env:
+   PROXY_URL=socks5://127.0.0.1:YYYYY
+
+5. Ejecuta: node index.js
+
+═══════════════════════════════════════════════════════
+
+OPCIÓN 2: USAR VPN (Cualquier VPN gratuita)
+──────────────────────────────────────────────
+
+1. Instala cualquier VPN (ProtonVPN, Windscribe, etc.)
+2. Conéctate a la VPN
+3. Ejecuta: node index.js
+   (No necesitas modificar el .env)
+
+═══════════════════════════════════════════════════════
+
+OPCIÓN 3: HOTSPOT DE CELULAR
+──────────────────────────────────────────────
+
+1. Activa el Hotspot WiFi de tu celular
+2. Conecta tu PC al WiFi del celular
+3. Ejecuta: node index.js
+
+═══════════════════════════════════════════════════════
+
+OPCIÓN 4: CLOUDFLARE WARP (Gratis)
+──────────────────────────────────────────────
+
+1. Descarga: https://1.1.1.1/
+2. Instala y activa WARP
+3. Ejecuta: node index.js
+
+═══════════════════════════════════════════════════════
+
+🆘 SI YA TIENES UN PROXY CONFIGURADO:
+
+Agrega al archivo .env:
+
+# Para proxy HTTP/HTTPS:
+PROXY_URL=http://usuario:password@host:puerto
+
+# Para proxy SOCKS5:
+PROXY_URL=socks5://usuario:password@host:puerto
+
+# Ejemplos:
+# PROXY_URL=http://127.0.0.1:8080
+# PROXY_URL=socks5://127.0.0.1:1080
+
+═══════════════════════════════════════════════════════
+
+📝 NOTA: Psiphon es la solución más rápida y gratuita.

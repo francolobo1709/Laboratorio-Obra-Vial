@@ -1163,6 +1163,7 @@ async function generarReportePDF(ctx, nombreObra) {
             const docSuelos = new GoogleSpreadsheet(SHEET_IDS['SUELOS'], serviceAccountAuth);
             await docSuelos.loadInfo();
             const sheetGranu = docSuelos.sheetsByIndex[0];
+            await sheetGranu.loadHeaderRow(8);
             const rows = await sheetGranu.getRows();
             const ensayosObra = rows.filter(r => r.get('Obra') === nombreObra);
 
@@ -1180,6 +1181,7 @@ async function generarReportePDF(ctx, nombreObra) {
 
             // SUELOS - Densidades
             const sheetDens = docSuelos.sheetsByIndex[1];
+            await sheetDens.loadHeaderRow(8);
             const rowsDens = await sheetDens.getRows();
             const ensayosDens = rowsDens.filter(r => r.get('Obra') === nombreObra);
 
@@ -1203,6 +1205,7 @@ async function generarReportePDF(ctx, nombreObra) {
             const docGranu = new GoogleSpreadsheet(SHEET_IDS['GRANULARES_GRANU'], serviceAccountAuth);
             await docGranu.loadInfo();
             const sheet = docGranu.sheetsByIndex[0];
+            await sheet.loadHeaderRow(8);
             const rows = await sheet.getRows();
             const ensayosObra = rows.filter(r => r.get('Obra') === nombreObra);
 
@@ -1221,11 +1224,36 @@ async function generarReportePDF(ctx, nombreObra) {
             console.error('Error leyendo GRANULARES_GRANU:', e);
         }
 
+        // GRANULARES - Densidades
+        try {
+            const docGranuProctor = new GoogleSpreadsheet(SHEET_IDS['GRANULARES_PROCTOR'], serviceAccountAuth);
+            await docGranuProctor.loadInfo();
+            const sheetDensGranu = docGranuProctor.sheetsByIndex[1];
+            await sheetDensGranu.loadHeaderRow(8);
+            const rowsDensGranu = await sheetDensGranu.getRows();
+            const ensayosDensGranu = rowsDensGranu.filter(r => r.get('Obra') === nombreObra);
+
+            if (ensayosDensGranu.length > 0) {
+                doc.fontSize(14).font('Helvetica-Bold').text('🚜 MATERIALES GRANULARES - Densidades', { underline: true });
+                doc.moveDown(0.5);
+                doc.fontSize(9).font('Helvetica');
+                
+                ensayosDensGranu.slice(0, 10).forEach((row, idx) => {
+                    doc.text(`${idx + 1}. Prog: ${row.get('Prog.')} | Lado: ${row.get('Margen')} | D.Seca: ${row.get('Densidad seca')} kg/m³ | Compact.: ${row.get('% Densid. Maxima')}% | ${row.get('Observ.')}`);
+                });
+                totalEnsayos += ensayosDensGranu.length;
+                doc.moveDown(1);
+            }
+        } catch (e) {
+            console.error('Error leyendo GRANULARES_PROCTOR:', e);
+        }
+
         // ASFALTOS - Marshall
         try {
             const docAsf = new GoogleSpreadsheet(SHEET_IDS['ASFALTOS'], serviceAccountAuth);
             await docAsf.loadInfo();
             const sheetMarshall = docAsf.sheetsByIndex[0];
+            await sheetMarshall.loadHeaderRow(8);
             const rows = await sheetMarshall.getRows();
             const ensayosObra = rows.filter(r => r.get('Obra') === nombreObra);
 
@@ -1242,6 +1270,54 @@ async function generarReportePDF(ctx, nombreObra) {
             }
         } catch (e) {
             console.error('Error leyendo ASFALTOS:', e);
+        }
+
+        // ASFALTOS - Extracción Abson
+        try {
+            const docAsfAbson = new GoogleSpreadsheet(SHEET_IDS['ASFALTOS'], serviceAccountAuth);
+            await docAsfAbson.loadInfo();
+            const sheetAbson = docAsfAbson.sheetsByIndex[1];
+            await sheetAbson.loadHeaderRow(8);
+            const rowsAbson = await sheetAbson.getRows();
+            const ensayosAbson = rowsAbson.filter(r => r.get('Obra') === nombreObra);
+
+            if (ensayosAbson.length > 0) {
+                doc.fontSize(14).font('Helvetica-Bold').text('🧪 MATERIALES ASFALTOS - Extracción Abson', { underline: true });
+                doc.moveDown(0.5);
+                doc.fontSize(9).font('Helvetica');
+                
+                ensayosAbson.slice(0, 10).forEach((row, idx) => {
+                    doc.text(`${idx + 1}. Prog: ${row.get('Progresiva')} | Lado: ${row.get('Lado')} | % Asfalto: ${row.get('% Asfalto')}%`);
+                });
+                totalEnsayos += ensayosAbson.length;
+                doc.moveDown(1);
+            }
+        } catch (e) {
+            console.error('Error leyendo ASFALTOS - Abson:', e);
+        }
+
+        // ASFALTOS - Densidades Testigos
+        try {
+            const docAsfTestigos = new GoogleSpreadsheet(SHEET_IDS['ASFALTOS'], serviceAccountAuth);
+            await docAsfTestigos.loadInfo();
+            const sheetTestigos = docAsfTestigos.sheetsByIndex[2];
+            await sheetTestigos.loadHeaderRow(8);
+            const rowsTestigos = await sheetTestigos.getRows();
+            const ensayosTestigos = rowsTestigos.filter(r => r.get('Obra') === nombreObra);
+
+            if (ensayosTestigos.length > 0) {
+                doc.fontSize(14).font('Helvetica-Bold').text('🚜 MATERIALES ASFALTOS - Densidades Testigos', { underline: true });
+                doc.moveDown(0.5);
+                doc.fontSize(9).font('Helvetica');
+                
+                ensayosTestigos.slice(0, 10).forEach((row, idx) => {
+                    doc.text(`${idx + 1}. Prog: ${row.get('Progresiva')} | Testigo N°: ${row.get('Testigo N°')} | Compact.: ${row.get('% Compactacion')}% | ${row.get('Observaciones')}`);
+                });
+                totalEnsayos += ensayosTestigos.length;
+                doc.moveDown(1);
+            }
+        } catch (e) {
+            console.error('Error leyendo ASFALTOS - Testigos:', e);
         }
 
         // RESUMEN FINAL

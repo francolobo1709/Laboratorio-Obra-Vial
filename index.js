@@ -5,6 +5,14 @@ const { JWT } = require('google-auth-library');
 const credenciales = require('./credenciales.json');
 const { HttpsProxyAgent } = require('https-proxy-agent');
 const { SocksProxyAgent } = require('socks-proxy-agent');
+const PDFDocument = require('pdfkit');
+const fs = require('fs');
+const path = require('path');
+
+// 🔥 NUEVO: INTEGRACIÓN CON IA 🔥
+const { GoogleGenerativeAI } = require('@google/generative-ai');
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+const modeloFlash = genAI.getGenerativeModel({ model: "gemini-1.5-pro" });
 
 // --- 1. CONFIGURACIÓN DE CONEXIÓN Y GOOGLE SHEETS ---
 const serviceAccountAuth = new JWT({
@@ -33,7 +41,10 @@ if (process.env.PROXY_URL) {
 }
 
 const bot = new Telegraf(process.env.BOT_TOKEN, botOptions);
-const session = {}; 
+const session = {};
+
+// 🏗️ SISTEMA DE GESTIÓN DE OBRAS
+const obrasActivas = {}; // { chatId: 'Nombre de Obra' } 
 
 // --- 2. CONSTANTES DE LABORATORIO ---
 const CONS_CONO = 419;        
@@ -74,14 +85,48 @@ function evaluarHuso(tamiz, valor) {
 // --- 3. MENÚ PRINCIPAL Y NAVEGACIÓN ---
 // =============================================================================
 
-bot.command('menu', (ctx) => mostrarMenuPrincipal(ctx));
+// 🏗️ COMANDO PARA GESTIONAR OBRAS
+bot.command('obra', (ctx) => {
+    const args = ctx.message.text.split(' ').slice(1).join(' ').trim();
+    
+    if (!args) {
+        const obraActual = obrasActivas[ctx.chat.id] || 'No definida';
+        return ctx.reply(`🏗️ *Gestión de Obras*\n\n📌 Obra actual: **${obraActual}**\n\nPara cambiar de obra, usá:\n\`/obra Nombre de tu Obra\`\n\nEjemplo:\n\`/obra Ruta Nacional 34\`\n\`/obra Autopista Norte\``, { parse_mode: 'Markdown' });
+    }
+    
+    obrasActivas[ctx.chat.id] = args;
+    ctx.reply(`✅ *Obra seleccionada:*\n\n🏗️ **${args}**\n\nTodos los ensayos se guardarán con esta obra.\n\nUsá /menu para continuar.`, { parse_mode: 'Markdown' });
+});
+
+// 📊 COMANDO PARA GENERAR REPORTES PDF
+bot.command('reporte', async (ctx) => {
+    const obraActual = obrasActivas[ctx.chat.id];
+    
+    if (!obraActual) {
+        return ctx.reply('⚠️ Primero definí una obra con:\n/obra Nombre de tu Obra', { parse_mode: 'Markdown' });
+    }
+    
+    await generarReportePDF(ctx, obraActual);
+});
+
+bot.command('menu', (ctx) => {
+    // Verificar si hay obra seleccionada
+    const obraActual = obrasActivas[ctx.chat.id];
+    
+    if (!obraActual) {
+        return ctx.reply(`🏗️ *BIENVENIDO AL BOT DE LABORATORIO VIAL*\n\nPrimero necesito que definas en qué obra vas a trabajar.\n\nUsá el comando:\n\`/obra Nombre de tu Obra\`\n\nEjemplo:\n\`/obra Ruta Provincial 2\``, { parse_mode: 'Markdown' });
+    }
+    
+    mostrarMenuPrincipal(ctx);
+});
 bot.command('cancelar', (ctx) => {
     delete session[ctx.chat.id];
     ctx.reply('❌ *Operación cancelada*\n\nUsá /menu para volver a empezar.', { parse_mode: 'Markdown' });
 });
 
 function mostrarMenuPrincipal(ctx) {
-    const mensaje = '🏗️ *LABORATORIO VIAL*\nSeleccioná una categoría:';
+    const obraActual = obrasActivas[ctx.chat.id] || 'No definida';
+    const mensaje = `🏗️ *LABORATORIO VIAL*\n📌 Obra: **${obraActual}**\n\nSeleccioná una categoría:`;
     const teclado = Markup.inlineKeyboard([
         [Markup.button.callback('🟤 1) MATERIALES SUELOS', 'menu_suelos')],
         [Markup.button.callback('🪨 2) MATERIALES GRANULARES', 'menu_granulares')],
@@ -256,9 +301,188 @@ bot.action('inicio_asf_densidad', (ctx) => {
     ctx.editMessageText(`🚜 *Densidades de Asfalto (Testigos)*\n\nIngresá la **Densidad Marshall de Referencia** (Kg/m³).\nEj: 2350`, { parse_mode: 'Markdown' });
 });
 
+// =============================================================================
+// 🔥 4. PROCESAMIENTO INTELIGENTE (COMANDO /rapido CON IA) 🔥
+// =============================================================================
+
+async function procesarEnsayoIA(ctx, instruccionTexto, partesExtra = []) {
+    ctx.reply('🧠 Analizando el ensayo...');
+
+    try {
+        const prompt = `
+        Sos un asistente de laboratorio vial muy flexible. El usuario te pasa datos de un ensayo de Densidad de Campo.
+        Tu trabajo es extraer los valores numéricos del texto, sin importar el orden o formato.
+        
+        DATOS QUE NECESITO ENCONTRAR:
+        - Material: "SUELOS" o "GRANULARES" (si dice granular, base, granulares = GRANULARES; si dice suelo, suelos = SUELOS)
+        - DMS o Densidad Máxima: un número entre 1000-3000
+        - Progresiva (prog): puede ser 12500, 12+500, km 12.5, etc
+        - Lado/Margen: D (derecho/derecha) o I (izquierdo/izquierda)
+        - Arena Total: un número (gramos)
+        - Resto de Arena: un número (gramos)
+        - Arena Cono: un número (gramos) - peso de arena en el cono
+        - Peso Húmedo: un número (gramos)
+        - Peso Seco: un número (gramos)
+        - Retenido 3/4: un número (gramos) - SOLO para material GRANULAR (opcional, puede ser 0)
+        
+        RESPONDE ÚNICAMENTE con este JSON (sin texto adicional):
+        {"dmsRef": numero, "prog": "texto", "lado": "D o I", "arenaTot": numero, "resto": numero, "arenaCono": numero, "pHumedo": numero, "pSeco": numero, "ret34": numero, "material": "SUELOS o GRANULARES"}
+        
+        Si falta algún dato importante, responde:
+        {"error": "Falta indicar: [lista de datos faltantes]"}
+        
+        TEXTO A ANALIZAR: ${instruccionTexto}
+        `;
+
+        // ⏱️ TIMEOUT DE 15 SEGUNDOS
+        const result = await Promise.race([
+            modeloFlash.generateContent([prompt, ...partesExtra]),
+            new Promise((_, reject) => 
+                setTimeout(() => reject(new Error('⏰ Timeout: La IA tardó demasiado')), 15000)
+            )
+        ]);
+        
+        let respuestaIA = result.response.text();
+        console.log('📝 Respuesta IA (bruta):', respuestaIA);
+        
+        // 🧹 LIMPIEZA ROBUSTA DEL JSON
+        respuestaIA = respuestaIA
+            .replace(/```json/gi, '')
+            .replace(/```/g, '')
+            .replace(/^[^{]*/, '')  // Elimina texto antes del primer {
+            .replace(/[^}]*$/, '')  // Elimina texto después del último }
+            .trim();
+        
+        console.log('🔍 JSON limpio:', respuestaIA);
+        const datos = JSON.parse(respuestaIA);
+        console.log('✅ Datos parseados:', datos);
+
+        if (datos.error) {
+            return ctx.reply(`⚠️ No pude procesarlo: ${datos.error}`);
+        }
+
+        // 🛡️ VALIDACIÓN DE DATOS
+        if (datos.dmsRef < 1000 || datos.dmsRef > 3000) {
+            return ctx.reply('⚠️ Error: La Densidad Máxima parece incorrecta (debe estar entre 1000-3000 kg/m³)');
+        }
+        if (datos.arenaTot < 500 || datos.arenaTot > 10000) {
+            return ctx.reply('⚠️ Error: El peso de arena total parece incorrecto (debe estar entre 500-10000 grs)');
+        }
+        if (datos.pSeco >= datos.pHumedo) {
+            return ctx.reply('⚠️ Error: El peso seco no puede ser mayor o igual al peso húmedo');
+        }
+        if (!['D', 'I'].includes(datos.lado)) {
+            return ctx.reply('⚠️ Error: El lado debe ser D (Derecho) o I (Izquierdo)');
+        }
+        if (!['SUELOS', 'GRANULARES'].includes(datos.material)) {
+            return ctx.reply('⚠️ Error: El material debe ser SUELOS o GRANULARES');
+        }
+
+        // --- CÁLCULOS EXACTOS REUTILIZADOS ---
+        const prog = datos.prog;
+        const lado = datos.lado;
+        const arenaTot = datos.arenaTot;
+        const resto = datos.resto;
+        const arenaCono = datos.arenaCono;
+        const pHumedo = datos.pHumedo;
+        const pSeco = datos.pSeco;
+        const ret34 = datos.ret34 || 0; // Si no se especifica o es Suelos, quedará en 0
+        
+        const arenaHoyo = arenaTot - resto - arenaCono;
+        const densArenaGrCm3 = CONS_DENS_ARENA / 1000; 
+        const volumenHoyo = arenaHoyo / densArenaGrCm3;
+        const humedad = ((pHumedo - pSeco) / pSeco) * 100;
+        const dSeca = (pSeco / volumenHoyo) * 1000; 
+        const porcentaje = (dSeca / datos.dmsRef) * 100;
+        const estadoFinal = porcentaje >= 98 ? '✅ APROBADO' : '❌ RECHAZADO';
+
+        const sheetIdActivo = datos.material === 'GRANULARES' ? SHEET_IDS['GRANULARES_PROCTOR'] : SHEET_IDS['SUELOS'];
+        
+        const doc = new GoogleSpreadsheet(sheetIdActivo, serviceAccountAuth);
+        await doc.loadInfo();
+        const sheet = doc.sheetsByIndex[1]; 
+
+        // Preparamos fila
+        const filaAGuardar = {
+            'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
+            'Prog.': prog, 'Margen': lado, 'Arena total': arenaTot, 'Resto de arena': resto,
+            'Arena Cono': arenaCono, 'Peso húmedo': pHumedo, 'Peso seco': pSeco, '% H.': humedad.toFixed(1),
+            'Densidad seca': dSeca.toFixed(0), 'Densidad maxima': datos.dmsRef,
+            '% Densid. Maxima': porcentaje.toFixed(1), 'Observ.': estadoFinal,
+            'FECHA': new Date().toLocaleDateString()
+        };
+
+        if (datos.material === 'GRANULARES') {
+            filaAGuardar['Retenido 3/4'] = ret34;
+        }
+
+        await sheet.addRow(filaAGuardar);
+
+        let msjGranular = datos.material === 'GRANULARES' ? `\n🪨 Retenido 3/4": ${ret34}g` : '';
+        ctx.reply(`🎉 *¡Datos procesados y Ensayo Guardado!* (${datos.material})\n\n📍 Progresiva: ${prog} (${lado})${msjGranular}\n🚜 Densidad Seca: **${dSeca.toFixed(0)} kg/m³**\n📊 Compactación: **${porcentaje.toFixed(1)}%**\n\nEstado: ${estadoFinal}`, { parse_mode: 'Markdown' });
+
+    } catch (error) {
+        console.error("❌ Error en IA o Google Sheets:", error);
+        console.error("📋 Detalles del error:", error.message);
+        console.error("📍 Stack trace:", error.stack);
+        
+        // 🔍 MENSAJES DE ERROR ESPECÍFICOS
+        if (error.message?.includes('Timeout')) {
+            return ctx.reply('⏰ La IA tardó demasiado en responder. Intentá de nuevo.');
+        }
+        if (error instanceof SyntaxError) {
+            return ctx.reply('❌ No pude entender la respuesta de la IA. Intentá dictar más claro o usar /rapido con el formato correcto.');
+        }
+        if (error.message?.includes('API key') || error.message?.includes('API_KEY')) {
+            return ctx.reply('🔑 Error de API key. Contactá al administrador.');
+        }
+        if (error.message?.includes('audio') || error.message?.includes('Audio')) {
+            return ctx.reply('❌ Gemini no pudo procesar el audio. Intentá usar /rapido con texto en su lugar:\n\nEjemplo:\n/rapido Suelos, prog 12500 derecho, DMS 1855, arena 3000, resto 1153, humedo 1431, seco 1360');
+        }
+        
+        // Mostrar el error real al usuario para debugging
+        ctx.reply(`❌ Error: ${error.message}\n\n📋 Intentá usar /rapido con texto o revisá la consola.`);
+    }
+}
+
+// 🎧 INTERCEPTOR DE AUDIOS
+bot.on('voice', async (ctx) => {
+    // ⚠️ AUDIO DESHABILITADO - Gemini API no incluye transcripción en el plan gratuito
+    ctx.reply(
+        '🎤 *Audio detectado*\n\n' +
+        '⚠️ La transcripción de audio requiere un servicio adicional de pago.\n\n' +
+        '✅ *¡Usá el comando /rapido que es súper fácil!*\n\n' +
+        'La IA entiende cualquier forma de escribir:\n\n' +
+        '📝 Ejemplo:\n' +
+        '`/rapido suelos prog 12500 derecho dms 1855 arena 3000 resto 1153 humedo 1431 seco 1360`\n\n' +
+        '¡Es más rápido que un audio y 100% gratis! 🚀',
+        { parse_mode: 'Markdown' }
+    );
+});
+
+// ⌨️ COMANDO PARA TEXTO RÁPIDO CON IA
+bot.command('rapido', (ctx) => {
+    const texto = ctx.message.text.replace('/rapido ', '').trim();
+    
+    if (!texto) {
+        return ctx.reply(
+            '⚡ *ENTRADA RÁPIDA CON IA*\n\n' +
+            'Escribí los datos del ensayo después del comando. ¡La IA entiende cualquier formato!\n\n' +
+            '📝 *Ejemplos válidos:*\n\n' +
+            '1️⃣ `/rapido Suelos prog 12500 derecho DMS 1855 arena 3000 resto 1153 cono 419 humedo 1431 seco 1360`\n\n' +
+            '2️⃣ `/rapido Granulares, progresiva 8+500, lado izquierdo, densidad maxima 2100, arena total 2800, resto 980, arena cono 1550, retenido 3/4 450, peso humedo 1250, peso seco 1180`\n\n' +
+            '3️⃣ `/rapido base granular km 15 margen D, dms 2050, arena 3200 resto 1100 cono 1550 ret34 300 humedo 1400 seco 1320`\n\n' +
+            '💡 *No importa el orden ni la forma de escribir, la IA extrae los datos!*\n' +
+            '📌 *Arena Cono es obligatorio ahora* (valor típico: 1550g para cono grande, 419g para cono pequeño)',
+            { parse_mode: 'Markdown' }
+        );
+    }
+    
+    procesarEnsayoIA(ctx, texto);
+});
 
 // =============================================================================
-// --- 4. LÓGICA DE PROCESAMIENTO DE TEXTO (MÁQUINA DE ESTADOS) ---
+// --- 5. LÓGICA DE PROCESAMIENTO DE TEXTO (MÁQUINA DE ESTADOS) ---
 // =============================================================================
 
 bot.on('text', async (ctx) => {
@@ -353,6 +577,7 @@ bot.on('text', async (ctx) => {
                 const sheet = doc.sheetsByIndex[0]; // Hoja 0 de Suelos
 
                 await sheet.addRow({
+                    'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
                     'Fecha': new Date().toLocaleDateString(),
                     'Peso Total': estado.datos.pesoTotal,
                     '% Pasa #40': estado.datos.pasa40,
@@ -502,6 +727,7 @@ bot.on('text', async (ctx) => {
                 const sheet = doc.sheetsByIndex[0]; 
 
                 await sheet.addRow({
+                    'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
                     'Fecha': new Date().toLocaleDateString(),
                     '% Pasa 1 1/2"': pasa_1_12.toFixed(1), 'Estado 1 1/2"': eval_1_12,
                     '% Pasa 1"': pasa_1.toFixed(1), 'Estado 1"': eval_1,
@@ -557,6 +783,28 @@ bot.on('text', async (ctx) => {
         if (estado.step === 'PEDIR_RESTO') {
             estado.datos.resto = parseFloat(ctx.message.text);
             if (isNaN(estado.datos.resto)) return ctx.reply('❌ Solo números.');
+            estado.step = 'PEDIR_ARENA_CONO';
+            return ctx.reply('🔽 *Arena en el Cono*\n\nIngresá el peso de la arena en el cono (grs).\nEj: 1550', { parse_mode: 'Markdown' });
+        }
+
+        if (estado.step === 'PEDIR_ARENA_CONO') {
+            estado.datos.arenaCono = parseFloat(ctx.message.text);
+            if (isNaN(estado.datos.arenaCono)) return ctx.reply('❌ Solo números.');
+            
+            // 🔥 ACÁ ESTÁ LA BIFURCACIÓN 🔥
+            if (estado.material === 'GRANULARES') {
+                estado.step = 'PEDIR_RET_34';
+                return ctx.reply('🪨 *Retenido 3/4"*\n\nIngresá el peso del material retenido en el tamiz 3/4" (grs).\nEj: 450', { parse_mode: 'Markdown' });
+            } else {
+                // Si es Suelos, salta directo al peso húmedo
+                estado.step = 'PEDIR_P_HUMEDO';
+                return ctx.reply('💧 *Peso Húmedo*\n\nIngresá el peso húmedo (grs).\nEj: 1431', { parse_mode: 'Markdown' });
+            }
+        }
+
+        if (estado.step === 'PEDIR_RET_34') {
+            estado.datos.ret34 = parseFloat(ctx.message.text);
+            if (isNaN(estado.datos.ret34)) return ctx.reply('❌ Solo números.');
             estado.step = 'PEDIR_P_HUMEDO';
             return ctx.reply('💧 *Peso Húmedo*\n\nIngresá el peso húmedo (grs).\nEj: 1431', { parse_mode: 'Markdown' });
         }
@@ -572,8 +820,11 @@ bot.on('text', async (ctx) => {
             const pSeco = parseFloat(ctx.message.text);
             if (isNaN(pSeco)) return ctx.reply('❌ Solo números.');
             
-            const prog = estado.datos.prog, lado = estado.datos.lado, arenaTot = estado.datos.arenaTot, resto = estado.datos.resto, pHumedo = estado.datos.pHumedo;
-            const arenaHoyo = arenaTot - resto - CONS_CONO;
+            const prog = estado.datos.prog, lado = estado.datos.lado, arenaTot = estado.datos.arenaTot, resto = estado.datos.resto, arenaCono = estado.datos.arenaCono, pHumedo = estado.datos.pHumedo;
+            const ret34 = estado.datos.ret34 || 0; // Si es suelos, quedará en 0
+            
+            // Cálculo modificado para usar la arena de cono dinámica
+            const arenaHoyo = arenaTot - resto - arenaCono;
             const densArenaGrCm3 = CONS_DENS_ARENA / 1000; 
             const volumenHoyo = arenaHoyo / densArenaGrCm3;
             const humedad = ((pHumedo - pSeco) / pSeco) * 100;
@@ -582,27 +833,31 @@ bot.on('text', async (ctx) => {
             const estadoFinal = porcentaje >= 98 ? '✅ APROBADO' : '❌ RECHAZADO';
 
             try {
-                // Decidimos qué planilla de densidad usar según el menú
-                let sheetIdActivo;
-                if (estado.material === 'GRANULARES') {
-                    sheetIdActivo = SHEET_IDS['GRANULARES_PROCTOR'];
-                } else {
-                    sheetIdActivo = SHEET_IDS['SUELOS'];
-                }
+                const sheetIdActivo = estado.material === 'GRANULARES' ? SHEET_IDS['GRANULARES_PROCTOR'] : SHEET_IDS['SUELOS'];
 
                 const doc = new GoogleSpreadsheet(sheetIdActivo, serviceAccountAuth);
                 await doc.loadInfo();
-                const sheet = doc.sheetsByIndex[1]; // Suponiendo que Densidades es la Hoja 1 en ambas
+                const sheet = doc.sheetsByIndex[1]; 
 
-                await sheet.addRow({
+                // Preparamos fila
+                const filaAGuardar = {
+                    'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
                     'Prog.': prog, 'Margen': lado, 'Arena total': arenaTot, 'Resto de arena': resto,
-                    'Peso húmedo': pHumedo, 'Peso seco': pSeco, '% H.': humedad.toFixed(1),
+                    'Arena Cono': arenaCono, 'Peso húmedo': pHumedo, 'Peso seco': pSeco, '% H.': humedad.toFixed(1),
                     'Densidad seca': dSeca.toFixed(0), 'Densidad maxima': estado.datos.dmsRef,
                     '% Densid. Maxima': porcentaje.toFixed(1), 'Observ.': estadoFinal,
                     'FECHA': new Date().toLocaleDateString()
-                });
+                };
 
-                ctx.reply(`📋 *Resultado Ensayo de Densidad*\n*Material: ${estado.material}*\n\n┏━━━━━━━━━━━━━━━━━━━━━━━━━━┓\n┃ 📍 *DATOS DE CAMPO*\n┣━━━━━━━━━━━━━━━━━━━━━━━━━━\n┃ Progresiva: ${prog}\n┃ Margen: ${lado}\n┃ Arena Total: ${arenaTot} g\n┃ Resto Arena: ${resto} g\n┃ Peso Húmedo: ${pHumedo} g\n┃ Peso Seco: ${pSeco} g\n┃ Humedad: ${humedad.toFixed(1)}%\n┃\n┃ 📊 *RESULTADOS*\n┣━━━━━━━━━━━━━━━━━━━━━━━━━━\n┃ D. Seca Campo: **${dSeca.toFixed(0)} kg/m³**\n┃ D. Máxima (Proctor): ${estado.datos.dmsRef} kg/m³\n┃ Compactación: **${porcentaje.toFixed(1)}%**\n┃\n┃ Estado: ${estadoFinal}\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━┛\n\n💾 _Guardado exitosamente._`, { parse_mode: 'Markdown' });
+                if (estado.material === 'GRANULARES') {
+                    filaAGuardar['Retenido 3/4'] = ret34;
+                }
+
+                await sheet.addRow(filaAGuardar);
+
+                let msjGranular = estado.material === 'GRANULARES' ? `┃ Retenido 3/4": ${ret34} g\n` : '';
+
+                ctx.reply(`📋 *Resultado Ensayo de Densidad*\n*Material: ${estado.material}*\n\n┏━━━━━━━━━━━━━━━━━━━━━━━━━━┓\n┃ 📍 *DATOS DE CAMPO*\n┣━━━━━━━━━━━━━━━━━━━━━━━━━━\n┃ Progresiva: ${prog}\n┃ Margen: ${lado}\n┃ Arena Total: ${arenaTot} g\n┃ Resto Arena: ${resto} g\n┃ Arena Cono: ${arenaCono} g\n${msjGranular}┃ Peso Húmedo: ${pHumedo} g\n┃ Peso Seco: ${pSeco} g\n┃ Humedad: ${humedad.toFixed(1)}%\n┃\n┃ 📊 *RESULTADOS*\n┣━━━━━━━━━━━━━━━━━━━━━━━━━━\n┃ D. Seca Campo: **${dSeca.toFixed(0)} kg/m³**\n┃ D. Máxima (Proctor): ${estado.datos.dmsRef} kg/m³\n┃ Compactación: **${porcentaje.toFixed(1)}%**\n┃\n┃ Estado: ${estadoFinal}\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━┛\n\n💾 _Guardado exitosamente._`, { parse_mode: 'Markdown' });
             } catch (e) {
                 console.error(e);
                 ctx.reply('❌ Error guardando. Revisá el ID y permisos.');
@@ -683,6 +938,7 @@ bot.on('text', async (ctx) => {
                 const sheet = doc.sheetsByIndex[0];
 
                 await sheet.addRow({
+                    'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
                     'Progresiva': prog, 'Muestra N°': muestra, 'Lado': lado, 'Espesor (mm)': espesor,
                     'Peso Aire (grs)': pAire, 'Peso Sumerg. (grs)': pSum, 'Peso S.S.S. (grs)': pSSS,
                     'Volumen (cm3)': volumen.toFixed(1), 'Densidad (Kg/m3)': densidad.toFixed(0),
@@ -749,6 +1005,7 @@ bot.on('text', async (ctx) => {
                 const sheet = doc.sheetsByIndex[1];
 
                 await sheet.addRow({
+                    'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
                     'Fecha': new Date().toLocaleDateString(), 'Progresiva': prog, 'Lado': lado,
                     'Peso Filtro (grs)': pFiltro, 'Peso Muestra (grs)': pMuestra,
                     'Tara + Asfalto (grs)': taraMasAsfalto, 'Tara (grs)': tara,
@@ -830,6 +1087,7 @@ bot.on('text', async (ctx) => {
                 const sheet = doc.sheetsByIndex[2];
 
                 await sheet.addRow({
+                    'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
                     'Progresiva': prog, 'Lado': lado, 'Testigo N°': testigo, 'Espesor (mm)': espesor,
                     'Peso Aire (grs)': pAire, 'Peso Sumerg. (grs)': pSum, 'Peso S.S.S. (grs)': pSSS,
                     'Volumen (cm3)': volumen.toFixed(1), 'Densidad Testigo (Kg/m3)': densTestigo.toFixed(0),
@@ -846,6 +1104,159 @@ bot.on('text', async (ctx) => {
         }
     }
 });
+
+// =============================================================================
+// 📄 FUNCIÓN PARA GENERAR REPORTE PDF
+// =============================================================================
+
+async function generarReportePDF(ctx, nombreObra) {
+    const chatId = ctx.chat.id;
+    ctx.reply('📄 Generando reporte PDF...');
+
+    try {
+        // Crear carpeta temporal si no existe
+        const tempDir = path.join(__dirname, 'temp');
+        if (!fs.existsSync(tempDir)) {
+            fs.mkdirSync(tempDir);
+        }
+
+        const pdfPath = path.join(tempDir, `Reporte_${nombreObra.replace(/\s/g, '_')}_${Date.now()}.pdf`);
+        const doc = new PDFDocument({ margin: 50 });
+        const stream = fs.createWriteStream(pdfPath);
+        doc.pipe(stream);
+
+        // 📋 ENCABEZADO
+        doc.fontSize(20).font('Helvetica-Bold').text('REPORTE DE LABORATORIO VIAL', { align: 'center' });
+        doc.moveDown(0.5);
+        doc.fontSize(14).font('Helvetica').text(`Obra: ${nombreObra}`, { align: 'center' });
+        doc.fontSize(10).text(`Fecha: ${new Date().toLocaleDateString()}`, { align: 'center' });
+        doc.moveDown(1);
+        doc.moveTo(50, doc.y).lineTo(550, doc.y).stroke();
+        doc.moveDown(1);
+
+        // 🔍 OBTENER DATOS DE GOOGLE SHEETS
+        let totalEnsayos = 0;
+
+        // SUELOS - Granulometría
+        try {
+            const docSuelos = new GoogleSpreadsheet(SHEET_IDS['SUELOS'], serviceAccountAuth);
+            await docSuelos.loadInfo();
+            const sheetGranu = docSuelos.sheetsByIndex[0];
+            const rows = await sheetGranu.getRows();
+            const ensayosObra = rows.filter(r => r.get('Obra') === nombreObra);
+
+            if (ensayosObra.length > 0) {
+                doc.fontSize(14).font('Helvetica-Bold').text('🟤 MATERIALES SUELOS - Granulometría', { underline: true });
+                doc.moveDown(0.5);
+                doc.fontSize(9).font('Helvetica');
+                
+                ensayosObra.slice(0, 10).forEach((row, idx) => {
+                    doc.text(`${idx + 1}. Fecha: ${row.get('Fecha')} | Pasa #40: ${row.get('% Pasa #40')}% | LL: ${row.get('LL')} | IP: ${row.get('IP')}`);
+                });
+                totalEnsayos += ensayosObra.length;
+                doc.moveDown(1);
+            }
+
+            // SUELOS - Densidades
+            const sheetDens = docSuelos.sheetsByIndex[1];
+            const rowsDens = await sheetDens.getRows();
+            const ensayosDens = rowsDens.filter(r => r.get('Obra') === nombreObra);
+
+            if (ensayosDens.length > 0) {
+                doc.fontSize(14).font('Helvetica-Bold').text('🚜 MATERIALES SUELOS - Densidades', { underline: true });
+                doc.moveDown(0.5);
+                doc.fontSize(9).font('Helvetica');
+                
+                ensayosDens.slice(0, 10).forEach((row, idx) => {
+                    doc.text(`${idx + 1}. Prog: ${row.get('Prog.')} | Lado: ${row.get('Margen')} | D.Seca: ${row.get('Densidad seca')} kg/m³ | Compact.: ${row.get('% Densid. Maxima')}% | ${row.get('Observ.')}`);
+                });
+                totalEnsayos += ensayosDens.length;
+                doc.moveDown(1);
+            }
+        } catch (e) {
+            console.error('Error leyendo SUELOS:', e);
+        }
+
+        // GRANULARES - Granulometría
+        try {
+            const docGranu = new GoogleSpreadsheet(SHEET_IDS['GRANULARES_GRANU'], serviceAccountAuth);
+            await docGranu.loadInfo();
+            const sheet = docGranu.sheetsByIndex[0];
+            const rows = await sheet.getRows();
+            const ensayosObra = rows.filter(r => r.get('Obra') === nombreObra);
+
+            if (ensayosObra.length > 0) {
+                doc.fontSize(14).font('Helvetica-Bold').text('🪨 MATERIALES GRANULARES - Granulometría', { underline: true });
+                doc.moveDown(0.5);
+                doc.fontSize(9).font('Helvetica');
+                
+                ensayosObra.slice(0, 10).forEach((row, idx) => {
+                    doc.text(`${idx + 1}. Fecha: ${row.get('Fecha')} | Pasa #4: ${row.get('% Pasa #4')}% | Pasa #200: ${row.get('% Pasa #200')}%`);
+                });
+                totalEnsayos += ensayosObra.length;
+                doc.moveDown(1);
+            }
+        } catch (e) {
+            console.error('Error leyendo GRANULARES_GRANU:', e);
+        }
+
+        // ASFALTOS - Marshall
+        try {
+            const docAsf = new GoogleSpreadsheet(SHEET_IDS['ASFALTOS'], serviceAccountAuth);
+            await docAsf.loadInfo();
+            const sheetMarshall = docAsf.sheetsByIndex[0];
+            const rows = await sheetMarshall.getRows();
+            const ensayosObra = rows.filter(r => r.get('Obra') === nombreObra);
+
+            if (ensayosObra.length > 0) {
+                doc.fontSize(14).font('Helvetica-Bold').text('🛣️ MATERIALES ASFALTOS - Marshall', { underline: true });
+                doc.moveDown(0.5);
+                doc.fontSize(9).font('Helvetica');
+                
+                ensayosObra.slice(0, 10).forEach((row, idx) => {
+                    doc.text(`${idx + 1}. Prog: ${row.get('Progresiva')} | Muestra: ${row.get('Muestra N°')} | Estab: ${row.get('Estabilidad (Kg)')} Kg | Fluencia: ${row.get('Fluencia (mm)')} mm`);
+                });
+                totalEnsayos += ensayosObra.length;
+                doc.moveDown(1);
+            }
+        } catch (e) {
+            console.error('Error leyendo ASFALTOS:', e);
+        }
+
+        // RESUMEN FINAL
+        doc.moveDown(1);
+        doc.moveTo(50, doc.y).lineTo(550, doc.y).stroke();
+        doc.moveDown(1);
+        doc.fontSize(12).font('Helvetica-Bold').text(`📊 TOTAL DE ENSAYOS: ${totalEnsayos}`, { align: 'center' });
+
+        // Finalizar PDF
+        doc.end();
+
+        // Esperar a que se termine de escribir
+        stream.on('finish', async () => {
+            if (totalEnsayos === 0) {
+                fs.unlinkSync(pdfPath);
+                return ctx.reply(`⚠️ No se encontraron ensayos para la obra "${nombreObra}".\n\nAsegurate de haber realizado ensayos con esta obra seleccionada.`);
+            }
+
+            // Enviar PDF por Telegram
+            await ctx.replyWithDocument({ source: pdfPath, filename: `Reporte_${nombreObra}.pdf` });
+            
+            // Eliminar archivo temporal
+            setTimeout(() => {
+                if (fs.existsSync(pdfPath)) fs.unlinkSync(pdfPath);
+            }, 5000);
+        });
+
+    } catch (error) {
+        console.error('Error generando PDF:', error);
+        ctx.reply('❌ Hubo un error generando el reporte. Intentá nuevamente.');
+    }
+}
+
+// =============================================================================
+// 🚀 INICIO DEL BOT
+// =============================================================================
 
 bot.launch();
 console.log('🤖 VialBot Iniciado y Listo...');

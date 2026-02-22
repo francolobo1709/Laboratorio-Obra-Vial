@@ -402,18 +402,21 @@ async function procesarEnsayoIA(ctx, instruccionTexto, partesExtra = []) {
         await doc.loadInfo();
         const sheet = doc.sheetsByIndex[1]; 
 
-        // Preparamos fila
+        // 🔥 NUEVO: Le decimos a la API que los títulos de las columnas están en la fila 8
+        await sheet.loadHeaderRow(8);
+
+        // Preparamos fila (nombres exactos de Google Sheets)
         const filaAGuardar = {
             'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
             'Prog.': prog, 'Margen': lado, 'Arena total': arenaTot, 'Resto de arena': resto,
-            'Arena Cono': arenaCono, 'Peso húmedo': pHumedo, 'Peso seco': pSeco, '% H.': humedad.toFixed(1),
+            'Arena en el cono': arenaCono, 'Peso húmedo': pHumedo, 'Peso seco': pSeco, '% H.': humedad.toFixed(1),
             'Densidad seca': dSeca.toFixed(0), 'Densidad maxima': datos.dmsRef,
             '% Densid. Maxima': porcentaje.toFixed(1), 'Observ.': estadoFinal,
             'FECHA': new Date().toLocaleDateString()
         };
 
         if (datos.material === 'GRANULARES') {
-            filaAGuardar['Retenido 3/4'] = ret34;
+            filaAGuardar['Ret. 3/4"'] = ret34;
         }
 
         await sheet.addRow(filaAGuardar);
@@ -576,6 +579,9 @@ bot.on('text', async (ctx) => {
                 await doc.loadInfo();
                 const sheet = doc.sheetsByIndex[0]; // Hoja 0 de Suelos
 
+                // 🔥 Encabezados en fila 8
+                await sheet.loadHeaderRow(8);
+
                 await sheet.addRow({
                     'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
                     'Fecha': new Date().toLocaleDateString(),
@@ -726,6 +732,9 @@ bot.on('text', async (ctx) => {
                 await doc.loadInfo();
                 const sheet = doc.sheetsByIndex[0]; 
 
+                // 🔥 Encabezados en fila 8
+                await sheet.loadHeaderRow(8);
+
                 await sheet.addRow({
                     'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
                     'Fecha': new Date().toLocaleDateString(),
@@ -839,18 +848,21 @@ bot.on('text', async (ctx) => {
                 await doc.loadInfo();
                 const sheet = doc.sheetsByIndex[1]; 
 
-                // Preparamos fila
+                // 🔥 NUEVO: Le decimos a la API que los títulos de las columnas están en la fila 8
+                await sheet.loadHeaderRow(8);
+
+                // Preparamos fila (nombres exactos de Google Sheets)
                 const filaAGuardar = {
                     'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
                     'Prog.': prog, 'Margen': lado, 'Arena total': arenaTot, 'Resto de arena': resto,
-                    'Arena Cono': arenaCono, 'Peso húmedo': pHumedo, 'Peso seco': pSeco, '% H.': humedad.toFixed(1),
+                    'Arena en el cono': arenaCono, 'Peso húmedo': pHumedo, 'Peso seco': pSeco, '% H.': humedad.toFixed(1),
                     'Densidad seca': dSeca.toFixed(0), 'Densidad maxima': estado.datos.dmsRef,
                     '% Densid. Maxima': porcentaje.toFixed(1), 'Observ.': estadoFinal,
                     'FECHA': new Date().toLocaleDateString()
                 };
 
                 if (estado.material === 'GRANULARES') {
-                    filaAGuardar['Retenido 3/4'] = ret34;
+                    filaAGuardar['Ret. 3/4"'] = ret34;
                 }
 
                 await sheet.addRow(filaAGuardar);
@@ -937,6 +949,9 @@ bot.on('text', async (ctx) => {
                 await doc.loadInfo();
                 const sheet = doc.sheetsByIndex[0];
 
+                // 🔥 Encabezados en fila 8
+                await sheet.loadHeaderRow(8);
+
                 await sheet.addRow({
                     'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
                     'Progresiva': prog, 'Muestra N°': muestra, 'Lado': lado, 'Espesor (mm)': espesor,
@@ -1003,6 +1018,9 @@ bot.on('text', async (ctx) => {
                 const doc = new GoogleSpreadsheet(SHEET_IDS['ASFALTOS'], serviceAccountAuth);
                 await doc.loadInfo();
                 const sheet = doc.sheetsByIndex[1];
+
+                // 🔥 Encabezados en fila 8
+                await sheet.loadHeaderRow(8);
 
                 await sheet.addRow({
                     'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
@@ -1085,6 +1103,9 @@ bot.on('text', async (ctx) => {
                 const doc = new GoogleSpreadsheet(SHEET_IDS['ASFALTOS'], serviceAccountAuth);
                 await doc.loadInfo();
                 const sheet = doc.sheetsByIndex[2];
+
+                // 🔥 Encabezados en fila 8
+                await sheet.loadHeaderRow(8);
 
                 await sheet.addRow({
                     'Obra': obrasActivas[ctx.chat.id] || 'Sin Obra',
